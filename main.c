@@ -1,13 +1,22 @@
 #include <math.h>
+#include <pulse/stream.h>
 #include <stdio.h>
 #include <assert.h>
 #include <complex.h>
 #include <stdlib.h>
-
-#include <pulse/simple.h>
+#include <pthread.h>
+#include <pulse/pulseaudio.h>
 #include <pulse/error.h>
-
 #include <raylib.h>
+#include <string.h>
+
+#define PA_ERROR(expr) do {                                                               \
+    int ret = (expr);                                                                     \
+    if (ret != 0) {                                                                       \
+        fprintf(stderr, __FILE__":%d: "#expr" failed: %s\n", __LINE__, pa_strerror(ret)); \
+        exit(1);                                                                          \
+    }                                                                                     \
+} while(0)
 
 // https://en.wikipedia.org/wiki/Cooley%E2%80%93Tukey_FFT_algorithm#Pseudocode
 //
@@ -40,41 +49,112 @@ void fft(int16_t x[], size_t n, size_t s, complex double out[]) {
 }
 
 double amp(complex double d) {
-    return logf(creal(d)*creal(d) + cimag(d)*cimag(d));
+    return logf(fabs(creal(d)));
 }
 
-#define BUFSZ 1024
-#define BUF_COUNT 8
+#define BUFSZ (8*1024)
 
-int16_t full_buf[BUF_COUNT][BUFSZ] = {0};
+int16_t full_buf[BUFSZ] = {0};
 size_t full_buf_end = 0;
 
-int16_t *get_next_buf(void) {
-    int16_t *buf = full_buf[full_buf_end++];
-    full_buf_end %= BUF_COUNT;
-    return buf;
+void add_buf(const void *data, size_t nbytes) {
+    assert(nbytes%sizeof(full_buf[0]) == 0);
+    size_t nitems = nbytes/sizeof(full_buf[0]);
+
+    if (full_buf_end + nitems > BUFSZ) {
+        size_t n_end = BUFSZ - full_buf_end;
+        mempcpy((void *)&full_buf[full_buf_end], data, n_end*sizeof(full_buf[0]));
+        nbytes -= n_end*sizeof(full_buf[0]);
+        mempcpy((void *)full_buf, &data[n_end*sizeof(full_buf[0])], nbytes);
+    } else {
+        mempcpy((void *)&full_buf[full_buf_end], data, nbytes);
+    }
+    full_buf_end += nitems;
+    full_buf_end %= BUFSZ;
+
+    // memmove(full_buf, ((void *)&full_buf) + nbytes, (BUFSZ-nitems)*sizeof(full_buf[0]));
+    // memcpy(&full_buf[BUFSZ-nitems], data, nbytes);
+}
+
+static void source_info_callback(pa_context *c, const pa_source_info *i, int eol, void *userdata) {
+    if (eol) return; // End of list.
+    printf("Source Name: %s\n", i->name);
+}
+
+static void stream_state_callback(pa_stream *s, void *userdata) {
+    switch (pa_stream_get_state(s)) {
+        case PA_STREAM_READY:
+            break;
+        case PA_STREAM_FAILED:
+        case PA_STREAM_TERMINATED:
+            printf("Stream failed or terminated.\n");
+            exit(1);
+        default:
+            break;
+    }
+}
+
+void stream_read_cb(pa_stream *stream, size_t nbytes, void *userdata) {
+    const void *data;
+    size_t len;
+    PA_ERROR(pa_stream_peek(stream, &data, &len));
+    add_buf(data, len);
+    PA_ERROR(pa_stream_drop(stream));
+}
+
+static void context_state_callback(pa_context *c, void *userdata) {
+    switch (pa_context_get_state(c)) {
+        case PA_CONTEXT_READY:
+            // Request source information when ready
+            pa_context_get_source_info_list(c, source_info_callback, NULL);
+
+            pa_sample_spec ss = {
+                .format = PA_SAMPLE_S16NE,
+                .channels = 1,
+                .rate = 44100,
+            };
+            pa_stream *stream = pa_stream_new(c, "Audio Visualiser", &ss, NULL);
+            pa_stream_set_state_callback(stream, stream_state_callback, NULL);
+            pa_stream_set_read_callback(stream, stream_read_cb, NULL);
+
+            pa_buffer_attr buf_attr = {
+                .maxlength = 1024,
+                .fragsize = (uint32_t)-1,
+            };
+            PA_ERROR(pa_stream_connect_record(stream, NULL, &buf_attr, 0));
+            break;
+        case PA_CONTEXT_FAILED:
+        case PA_CONTEXT_TERMINATED:
+            printf("Context failed or terminated.\n");
+            exit(1);
+        default:
+            break;
+    }
+}
+
+void *pa_thread(void *_unused) {
+    int ret;
+    pa_mainloop *loop = pa_mainloop_new();
+    pa_mainloop_api *api = pa_mainloop_get_api(loop);
+    pa_context *context = pa_context_new(api, "SourceListExample");
+
+    PA_ERROR(pa_context_connect(context, NULL, PA_CONTEXT_NOAUTOSPAWN, NULL));
+    pa_context_set_state_callback(context, context_state_callback, NULL);
+
+
+    // Start the main loop
+    PA_ERROR(pa_mainloop_run(loop, NULL));
+
+    // Cleanup
+    pa_context_unref(context);
+    pa_mainloop_free(loop);
+
+    return NULL;
 }
 
 int main(void) {
-    pa_simple *s;
-    pa_sample_spec ss = {
-        .format = PA_SAMPLE_S16NE,
-        .channels = 1,
-        .rate = 44100,
-    };
-
-    s = pa_simple_new(NULL, // Use the default server.
-        "PulseVis",         // Our application's name.
-        PA_STREAM_RECORD,
-        NULL,               // Use the default device.
-        "Music",            // Description of our stream.
-        &ss,                // Our sample format.
-        NULL,               // Use default channel map
-        NULL,               // Use default buffering attributes.
-        NULL                // Ignore error code.
-    );
-
-    int error;
+    pthread_t thread;
+    pthread_create(&thread, NULL, pa_thread, NULL);
 
     InitWindow(1024, 600, "pulsevis");
     double max = 0;
@@ -82,14 +162,8 @@ int main(void) {
         BeginDrawing();
         ClearBackground(BLACK);
 
-        int16_t *buf = get_next_buf();
-        if (pa_simple_read(s, buf, BUFSZ, &error) < 0) {
-            fprintf(stderr, __FILE__": pa_simple_read() failed: %s\n", pa_strerror(error));
-            exit(1);
-        }
-
-        complex double out[BUFSZ*BUF_COUNT] = {0};
-        fft((int16_t *)full_buf, BUFSZ*BUF_COUNT, 1, out);
+        complex double out[BUFSZ] = {0};
+        fft((int16_t *)full_buf, BUFSZ, 1, out);
 
         for (size_t i = 0; i < BUFSZ; ++i) {
             double x = amp(out[i]);
