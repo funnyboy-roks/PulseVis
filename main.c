@@ -160,7 +160,7 @@ int main(void) {
     double max = 0;
     while (!WindowShouldClose()) {
         BeginDrawing();
-        ClearBackground(BLACK);
+        ClearBackground(GetColor(0x191919ff));
 
         complex double out[BUFSZ] = {0};
         fft((int16_t *)full_buf, BUFSZ, 1, out);
