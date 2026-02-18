@@ -9,8 +9,8 @@
 
 #include <raylib.h>
 
-#define BUFSZ 1024
-
+// https://en.wikipedia.org/wiki/Cooley%E2%80%93Tukey_FFT_algorithm#Pseudocode
+//
 // X0,...,N−1 ← ditfft2(x, N, s):             DFT of (x0, xs, x2s, ..., x(N-1)s):
 //     if N = 1 then
 //         X0 ← x0                                     trivial size-1 DFT base case
@@ -43,6 +43,18 @@ double amp(complex double d) {
     return logf(creal(d)*creal(d) + cimag(d)*cimag(d));
 }
 
+#define BUFSZ 1024
+#define BUF_COUNT 8
+
+int16_t full_buf[BUF_COUNT][BUFSZ] = {0};
+size_t full_buf_end = 0;
+
+int16_t *get_next_buf(void) {
+    int16_t *buf = full_buf[full_buf_end++];
+    full_buf_end %= BUF_COUNT;
+    return buf;
+}
+
 int main(void) {
     pa_simple *s;
     pa_sample_spec ss = {
@@ -62,7 +74,6 @@ int main(void) {
         NULL                // Ignore error code.
     );
 
-    int16_t buf[BUFSZ];
     int error;
 
     InitWindow(1024, 600, "pulsevis");
@@ -71,13 +82,14 @@ int main(void) {
         BeginDrawing();
         ClearBackground(BLACK);
 
-        if (pa_simple_read(s, buf, sizeof(buf), &error) < 0) {
+        int16_t *buf = get_next_buf();
+        if (pa_simple_read(s, buf, BUFSZ, &error) < 0) {
             fprintf(stderr, __FILE__": pa_simple_read() failed: %s\n", pa_strerror(error));
             exit(1);
         }
 
-        complex double out[BUFSZ] = {0};
-        fft(buf, BUFSZ, 1, out);
+        complex double out[BUFSZ*BUF_COUNT] = {0};
+        fft((int16_t *)full_buf, BUFSZ*BUF_COUNT, 1, out);
 
         for (size_t i = 0; i < BUFSZ; ++i) {
             double x = amp(out[i]);
@@ -89,7 +101,7 @@ int main(void) {
         for (double x = 1; x < width; x *= 1.01) {
             double next = x * 1.01;
             size_t i = (x-1)/(double)width * BUFSZ*.5;
-            double a = amp(out[i]);
+            double a = fmax(amp(out[i]), .1);
             double y = (a / max) * height*.75;
             DrawRectangle((x-1), (double)height/2 - y/2, fmax(ceil(next - x), 1), y, RED);
         }
