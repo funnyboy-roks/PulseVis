@@ -156,6 +156,7 @@ int main(void) {
     pthread_t thread;
     pthread_create(&thread, NULL, pa_thread, NULL);
 
+    SetConfigFlags(FLAG_WINDOW_UNDECORATED);
     InitWindow(1024, 600, "pulsevis");
     double max = 0;
     while (!WindowShouldClose()) {

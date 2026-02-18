@@ -2,6 +2,8 @@
 
 An audio visualser for pulse audio
 
+![Screenshot](./img/screenshot.png)
+
 ## Build
 
 To build, [`libpulse`] and [RayLib] must be installed on your machine.
