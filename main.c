@@ -4,65 +4,12 @@
 #include <complex.h>
 #include <stdlib.h>
 
-#include <raylib.h>
-
 #include <pulse/simple.h>
 #include <pulse/error.h>
 
+#include <raylib.h>
 
 #define BUFSZ 1024
-
-// calculate the reverse number of each integer n against the maximum number N
-int reverse(int N, int n) {
-    int p = 0;
-    for (int j = 1; j <= log2(N); j++) {
-        if (n & (1 << (int)(log2(N) - j)))
-            p |= 1 << (j - 1);
-    }
-    return p;
-}
-
-// arrange the vector elements by ordering them by reverse order
-void sort(complex double f1[], int N) {
-    complex double f2[BUFSZ];
-    for(int i = 0; i < N; i++) f2[i] = f1[reverse(N, i)];
-    for(int j = 0; j < N; j++) f1[j] = f2[j];
-}
-
-complex double polar(double r, double theta) {
-    return r * cos(theta) + r * sin(theta) * I;
-}
-
-void transform(complex double f[], int N) {
-    sort(f, N);
-    complex double W[N / 2];
-    W[1] = polar(1., -2. * M_PI / N);
-    W[0] = 1;
-    for (int i = 2; i < N / 2; i++)
-        W[i] = pow(W[1], i);
-    int n = 1;
-    int a = N / 2;
-    for (int j = 0; j < log2(N); j++) {
-        for (int i = 0; i < N; i++) {
-            if(!(i & n)) {
-                /*ad ogni step di raddoppiamento di n, vengono utilizzati gli indici */
-                /*'i' presi alternativamente a gruppetti di n, una volta si e una no.*/
-                complex double temp = f[i];
-                complex double Temp = W[(i * a) % (n * a)] * f[i + n];
-                f[i] = temp + Temp;
-                f[i + n] = temp - Temp;
-            }
-        }
-        n *= 2;
-        a = a / 2;
-    }
-}
-
-void FFT(complex double f[], int N, double d) {
-    transform(f, N);
-    for(int i = 0; i < N; i++)
-        f[i] *= d; // multiply the vector by step so as to have the actual transformed vector
-}
 
 // X0,...,N−1 ← ditfft2(x, N, s):             DFT of (x0, xs, x2s, ..., x(N-1)s):
 //     if N = 1 then
@@ -77,24 +24,26 @@ void FFT(complex double f[], int N, double d) {
 //             Xk+N/2 ← p − q
 //         end for
 //     end if
-void fft(int16_t x[], size_t n, size_t s, int16_t out[]) {
+void fft(int16_t x[], size_t n, size_t s, complex double out[]) {
     if (n == 1) {
-        out[0] = x[0];
+        out[0] = (double)x[0];
     } else {
         fft(x, n/2, 2*s, out);
         fft(x+s, n/2, 2*s, &out[n/2]);
         for (size_t k = 0; k < n/2; ++k) {
-            int16_t p = out[k];
-            int16_t q = (int16_t)(cexp(-2 * M_PI * I / (n * k)) * (double)out[k + n/2]);
+            complex double p = out[k];
+            complex double q = cexp(-2. * M_PI * I / n * k) * out[k + n/2];
             out[k] = p + q;
             out[k + n/2] = p - q;
         }
     }
 }
 
-int main(void) {
-    printf("Hello, World!\n");
+double amp(complex double d) {
+    return logf(creal(d)*creal(d) + cimag(d)*cimag(d));
+}
 
+int main(void) {
     pa_simple *s;
     pa_sample_spec ss = {
         .format = PA_SAMPLE_S16NE,
@@ -117,6 +66,7 @@ int main(void) {
     int error;
 
     InitWindow(1024, 600, "pulsevis");
+    double max = 0;
     while (!WindowShouldClose()) {
         BeginDrawing();
         ClearBackground(BLACK);
@@ -126,31 +76,22 @@ int main(void) {
             exit(1);
         }
 
-        // for (size_t i = 0; i < BUFSZ; ++i) {
-        //     buf[i] = (int16_t)(500*sin((double)i / (double)BUFSZ * 2*M_PI) * 10000);
-        // }
-
-        // complex double buf2[BUFSZ];
-
-        // for (size_t i = 0; i < BUFSZ; ++i) {
-        //     buf2[i] = buf[i];
-        // }
-
-        int16_t out[BUFSZ];
+        complex double out[BUFSZ] = {0};
         fft(buf, BUFSZ, 1, out);
 
-        int16_t max = -INFINITY;
-        int16_t min = INFINITY;
         for (size_t i = 0; i < BUFSZ; ++i) {
-            int16_t x = abs(out[i]);
-            max = max > x ? max : x;
-            min = min < x ? min : x;
+            double x = amp(out[i]);
+            max = fmax(x, max);
         }
 
-        for (size_t i = 0; i < BUFSZ; ++i) {
-            double x = abs(out[i]);
-            double y = ((x - min) / (max - min)) * 200;
-            DrawRectangle(i, 300 - y/2, 1, y, RED);
+        int width = GetRenderWidth();
+        int height = GetRenderHeight();
+        for (double x = 1; x < width; x *= 1.01) {
+            double next = x * 1.01;
+            size_t i = (x-1)/(double)width * BUFSZ*.5;
+            double a = amp(out[i]);
+            double y = (a / max) * height*.75;
+            DrawRectangle((x-1), (double)height/2 - y/2, fmax(ceil(next - x), 1), y, RED);
         }
         EndDrawing();
     }
